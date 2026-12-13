@@ -11,6 +11,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class MixinParticleBudget {
     @Inject(method = "add(Lnet/minecraft/client/particle/Particle;)V", at = @At("HEAD"), cancellable = true, require = 0)
     private void eg$add(Particle p, CallbackInfo ci) {
-        if (p != null && !EffectGov.allow(p.getClass())) ci.cancel();
+        if (p != null && !EffectGov.allowParticle(p)) ci.cancel();
     }
 }
