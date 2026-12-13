@@ -1,12 +1,13 @@
-# Effect Governor 2.5 (Fabric, MC 26.1.2, loader 0.20.1)
-Mod client-only tanpa Fabric API, dioptimalkan untuk Snapdragon/Adreno (uji POCO F3).
-Profil di config/effectgov.properties: profile=performance (default, target ~60 FPS) | balanced | quality.
-Modul:
-- Governor: skala anggaran dari EMA + p95 frame time (+ bias suhu SoC jika sensor terbaca) -> tier 0/1/2.
-- Opsi vanilla adaptif (hanya di dunia, nilai asli dipulihkan): partikel, awan, bayangan entity, entityDistanceScaling,
-  weatherRadius, vsync mati, jarak render/simulasi turun bertahap (min 6/5) saat tier 2 lama & naik lagi saat stabil.
-- Culling entity jauh (kecuali pemain & entity besar), anggaran partikel per-mod, batas item jatuhan.
-- Rustling Leaves: penyetelan runtime + lewati tick tiap ke-2 saat tier 2.
-Log "EffectGov": Hook frame/partikel/item/entity aktif, "Tier a -> b", "renderDistance: x -> y", "Sensor suhu".
-Matikan bagian tertentu: tuneVanillaOptions, disableVsync, adaptiveDistance, entityCull, thermalSensor = false.
-JVM (launcher): -XX:+UseG1GC -XX:MaxGCPauseMillis=40 -Dmax.bg.threads=3 ; -Xms sama dengan -Xmx.
+# Effect Governor 3.0 (Fabric, MC 26.1.2, loader 0.20.1)
+Mod client-only tanpa Fabric API untuk Snapdragon/Adreno (uji POCO F3). Profil: performance (default) | balanced | quality.
+Baru di 3.0:
+- Pipeline partikel: cull jarak di add(), anggaran per-mod, CACHE cahaya partikel (3-8 frame), fisika tabrakan dimatikan di tier 2.
+- animateTick (ratusan blok acak/tick yang memicu partikel ambient semua mod) dilewati sebagian saat tertekan.
+- Deteksi GPU-bound vs CPU-bound (waktu swap buffer); GPU-bound -> jarak render turun lebih cepat.
+- Filter mip trilinear->bilinear (hemat fetch tekstur), culling entity/item, penyetelan Rustling Leaves, opsi vanilla adaptif, sensor suhu.
+- LAPORAN: config/effectgov-report.txt (tiap 30 detik): FPS, tier, GPU/CPU-bound, dan jumlah panggilan tiap hook.
+  Hook dengan 0 panggilan = tidak cocok dengan 26.1.2 -> kirim file ini agar bisa diperbaiki tepat sasaran.
+Matikan bagian: tuneVanillaOptions, disableVsync, adaptiveDistance, entityCull, particleLightCache, particleCheapPhysics,
+animateTickThrottle, particleDistanceCull, cheapMipFilter, thermalSensor, report = false.
+Tips launcher: turunkan Resolution Scale (0.7-0.85) dan jarak bayangan/volumetrik di shader pack; JVM: -XX:+UseG1GC
+-XX:MaxGCPauseMillis=40 -Dmax.bg.threads=3 -Xms=Xmx.
