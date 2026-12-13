@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "effectgov",
+  "version": "${version}",
+  "name": "Effect Governor",
+  "description": "Adaptive budget for heavy particles/effects from other mods, tuned for Snapdragon/Adreno (Minecraft 26.1.2, Fabric).",
+  "authors": ["Ahmad Rais"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": { "client": ["com.effectgov.EffectGov"] },
+  "mixins": ["effectgov.mixins.json"],
+  "depends": { "fabricloader": ">=0.20.1", "minecraft": "~26.1", "java": ">=21" }
+}
