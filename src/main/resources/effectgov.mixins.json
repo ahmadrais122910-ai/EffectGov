@@ -3,6 +3,6 @@
   "minVersion": "0.8",
   "package": "com.effectgov.mixin",
   "compatibilityLevel": "JAVA_21",
-  "client": ["MixinParticleBudget", "MixinFrameClock"],
+  "client": ["MixinParticleBudget", "MixinFrameClock", "MixinItemBudget", "MixinRustlingTick"],
   "injectors": { "defaultRequire": 0 }
 }
