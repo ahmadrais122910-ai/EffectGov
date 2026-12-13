@@ -24,7 +24,7 @@ import java.util.Properties;
  */
 public final class EffectGov implements ClientModInitializer {
     public static final Logger LOG = LoggerFactory.getLogger("EffectGov");
-    static final String VERSION = "3.0.0";
+    static final String VERSION = "3.1.0";
     private static final String CFG_VERSION = "4";
 
     // ---- config ----
@@ -34,7 +34,7 @@ public final class EffectGov implements ClientModInitializer {
     static float targetMs = 16.7f, minScale = 0.10f;
     static int perModBudget = 48, moddedTotal = 220, vanillaBudget = 300, itemBudget = 64, itemMin = 6;
     static int minRenderDistance = 6, minSimDistance = 5, entityMinDist = 24, entityMaxDist = 128, hotC = 80;
-    static int particleMinDist = 20, particleMaxDist = 96;
+    static int particleMinDist = 20, particleMaxDist = 96, heavyRate = 120;
     static String ignore = "", profile = "performance";
 
     // ---- state ----
@@ -43,8 +43,19 @@ public final class EffectGov implements ClientModInitializer {
     static volatile int tier = 0;
     public static volatile boolean gpuBound;
     private static String glRenderer = "?";
-    private static final float[] ring = new float[128];
+    private static final float[] ring = new float[512];
     private static int rn, itemCount, leafTick, animTick;
+    // beban efek (permintaan partikel/dtk) -> pengurangan visual hanya jika efek benar-benar berat
+    static volatile boolean effectsHeavy;
+    private static float partRate;
+    private static int lastPartAdd;
+    private static long lastRateNs;
+    // waktu CPU thread render vs waktu dinding: selisihnya = menunggu GPU/driver (GPU-bound)
+    private static java.lang.management.ThreadMXBean tmx;
+    private static boolean tmxOk = true;
+    private static long lastCpuNs = -1;
+    private static float cpuEma = 8f;
+    private static long tierChangeNs;
     private static long frames, lastFrame, lastStep, lastLog, winStart, prevStep, startNs = System.nanoTime();
     private static float ema = 16f, lastP95, swapEma, swapFrameMs;
     private static long swapT0;
@@ -107,7 +118,7 @@ public final class EffectGov implements ClientModInitializer {
             minRenderDistance = i(p, "minRenderDistance", 6); minSimDistance = i(p, "minSimulationDistance", 5);
             entityMinDist = i(p, "entityMinDistance", 24); entityMaxDist = i(p, "entityMaxDistance", 128);
             particleMinDist = i(p, "particleMinDistance", 20); particleMaxDist = i(p, "particleMaxDistance", 96);
-            hotC = i(p, "hotCelsius", 80);
+            hotC = i(p, "hotCelsius", 80); heavyRate = i(p, "heavyParticlesPerSec", 120);
             ignore = p.getProperty("ignorePackages", "");
             ignoreList = ignore.split(",");
             for (int k = 0; k < ignoreList.length; k++) ignoreList[k] = ignoreList[k].trim();
@@ -126,9 +137,13 @@ public final class EffectGov implements ClientModInitializer {
             p.setProperty("itemMin", "" + itemMin); p.setProperty("minRenderDistance", "" + minRenderDistance);
             p.setProperty("minSimulationDistance", "" + minSimDistance); p.setProperty("entityMinDistance", "" + entityMinDist);
             p.setProperty("entityMaxDistance", "" + entityMaxDist); p.setProperty("particleMinDistance", "" + particleMinDist);
-            p.setProperty("particleMaxDistance", "" + particleMaxDist); p.setProperty("hotCelsius", "" + hotC);
+            p.setProperty("particleMaxDistance", "" + particleMaxDist); p.setProperty("hotCelsius", "" + hotC); p.setProperty("heavyParticlesPerSec", "" + heavyRate);
             p.setProperty("ignorePackages", ignore);
             try (OutputStream out = Files.newOutputStream(f)) { p.store(out, "Effect Governor config (profile: performance|balanced|quality)"); }
+            if (entityCull && (FabricLoader.getInstance().isModLoaded("entityculling") || FabricLoader.getInstance().isModLoaded("moreculling"))) {
+                entityCull = false; // sudah ditangani mod culling lain
+                LOG.info("Mod culling lain terdeteksi, culling entity bawaan dimatikan");
+            }
         } catch (Throwable t) { LOG.warn("Config gagal dibaca, pakai default", t); }
     }
 
@@ -164,13 +179,27 @@ public final class EffectGov implements ClientModInitializer {
         if (lastFrame != 0) {
             float ms = Math.min((now - lastFrame) / 1_000_000f, 200f);
             ema = ema * 0.92f + ms * 0.08f;
-            ring[rn++ & 127] = ms;
+            ring[rn++ & 511] = ms;
             swapEma = swapEma * 0.92f + Math.min(swapFrameMs, ms) * 0.08f;
             swapFrameMs = 0f;
+            long c = cpuNow();
+            if (c >= 0 && lastCpuNs >= 0) cpuEma = cpuEma * 0.92f + Math.min((c - lastCpuNs) / 1_000_000f, ms) * 0.08f;
+            lastCpuNs = c;
         }
         lastFrame = now;
         if ((frames & 3) == 0) view();
         if (now - lastStep > 250_000_000L) { lastStep = now; step(now); }
+    }
+
+    private static long cpuNow() {
+        if (!tmxOk) return -1;
+        try {
+            if (tmx == null) {
+                tmx = java.lang.management.ManagementFactory.getThreadMXBean();
+                if (!tmx.isCurrentThreadCpuTimeSupported()) { tmxOk = false; return -1; }
+            }
+            return tmx.getCurrentThreadCpuTime();
+        } catch (Throwable t) { tmxOk = false; return -1; }
     }
 
     private static void view() {
@@ -186,13 +215,20 @@ public final class EffectGov implements ClientModInitializer {
             double dt = prevStep == 0 ? 0 : (now - prevStep) / 1e6;
             prevStep = now;
             if (dt > 0 && dt < 2000) tierMs[tier] += dt;
+            if (lastRateNs != 0 && now > lastRateNs) {
+                float r = (cPartAdd - lastPartAdd) * 1e9f / (now - lastRateNs);
+                partRate = partRate * 0.6f + r * 0.4f;
+                effectsHeavy = effectsHeavy ? partRate > 30f : partRate > heavyRate; // histeresis
+            }
+            lastPartAdd = cPartAdd; lastRateNs = now;
             if (thermal) Thermal.poll(now);
             if (frames >= 128) {
-                float[] a = ring.clone();
+                int n = (int) Math.min(frames - 1, 512L);
+                float[] a = Arrays.copyOf(ring, n);
                 Arrays.sort(a);
-                float p95 = a[121];
+                float p95 = a[Math.min(n - 1, (int) (n * 0.95f))]; // jendela ~512 frame, bukan 1 detik
                 lastP95 = p95;
-                gpuBound = swapHooked && swapEma > 0.5f * ema;
+                gpuBound = (tmxOk && cpuEma < 0.6f * ema) || (swapHooked && swapEma > 0.5f * ema);
                 float pressure = Math.max(ema / targetMs, p95 / (targetMs * 2f));
                 if (Thermal.hot) pressure *= 1.2f;
                 float s = scale;
@@ -200,11 +236,12 @@ public final class EffectGov implements ClientModInitializer {
                 else if (pressure < 0.80f) s = Math.min(1f, s + 0.03f);
                 scale = s;
                 int t = s > 0.70f ? 0 : s > 0.40f ? 1 : 2;
-                if (t != tier) {
+                if (t != tier && now - tierChangeNs > 4_000_000_000L) { // jeda minimal 4 dtk antar-tier (anti bolak-balik)
                     LOG.info("Tier {} -> {} (skala={}, ema={}ms, p95={}ms, swap={}ms, suhu={}C)", tier, t,
                             String.format("%.2f", s), String.format("%.1f", ema), String.format("%.1f", p95),
                             String.format("%.1f", swapEma), Thermal.maxC);
                     tier = t;
+                    tierChangeNs = now;
                 }
             }
             if (now - startNs > 10_000_000_000L && active()) {
@@ -226,7 +263,12 @@ public final class EffectGov implements ClientModInitializer {
             s.append(swapHooked
                     ? String.format("Swap buffer: %.1f ms (%.0f%% frame) -> %s%n", swapEma, 100f * swapEma / Math.max(1f, ema), gpuBound ? "GPU-BOUND (hook CPU kurang berpengaruh)" : "CPU-bound")
                     : "Swap buffer: TIDAK TERUKUR (hook Window.updateDisplay tidak cocok)\n");
+            s.append(String.format("Thread render: CPU %.1f ms dari %.1f ms frame (menunggu %.0f%%) -> %s%n", cpuEma, ema,
+                    100f * (1f - cpuEma / Math.max(1f, ema)), !tmxOk ? "tidak terukur" : gpuBound ? "GPU-BOUND" : "CPU-bound"));
+            s.append(String.format("Beban efek: partikel ~%.0f/dtk (berat=%b)%n", partRate, effectsHeavy));
+            s.append(VanillaTuner.status()).append('\n');
             s.append(String.format("Waktu per tier: T0 %.0f%%, T1 %.0f%%, T2 %.0f%%%n", 100 * tierMs[0] / tot, 100 * tierMs[1] / tot, 100 * tierMs[2] / tot));
+            s.append(gcInfo()).append('\n');
             s.append("Suhu maks CPU/GPU: ").append(Thermal.maxC).append(" C (panas=").append(Thermal.hot).append(")\n");
             s.append("-- hook (0 panggilan = hook TIDAK cocok dengan versi game) --\n");
             s.append("partikel add: ").append(cPartAdd).append(", dibuang anggaran: ").append(cPartBudget).append(", dibuang jarak: ").append(cPartFar).append('\n');
@@ -237,6 +279,18 @@ public final class EffectGov implements ClientModInitializer {
             s.append("filter mip diturunkan: ").append(cMip).append("; tick Rustling dilewati: ").append(cLeafSkip).append("; perubahan opsi vanilla: ").append(cOptChange).append('\n');
             Files.writeString(FabricLoader.getInstance().getConfigDir().resolve("effectgov-report.txt"), s.toString());
         } catch (Throwable t) { /* abaikan */ }
+    }
+
+    private static String gcInfo() {
+        try {
+            long c = 0, t = 0;
+            for (var gb : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+                if (gb.getCollectionCount() > 0) c += gb.getCollectionCount();
+                if (gb.getCollectionTime() > 0) t += gb.getCollectionTime();
+            }
+            Runtime r = Runtime.getRuntime();
+            return "GC sejak start: " + c + " kali, total " + t + " ms; heap " + ((r.totalMemory() - r.freeMemory()) >> 20) + "/" + (r.maxMemory() >> 20) + " MB";
+        } catch (Throwable e) { return "GC: tidak terbaca"; }
     }
 
     // ---------------- partikel ----------------
@@ -279,7 +333,7 @@ public final class EffectGov implements ClientModInitializer {
 
     /** Fisika (tabrakan) partikel murah saat tier berat. */
     public static boolean skipParticlePhysics() {
-        if (!particlePhysics || tier < 2 || !active()) return false;
+        if (!particlePhysics || tier < 2 || !effectsHeavy || !active()) return false;
         cPhysSkip++;
         return true;
     }
@@ -288,7 +342,7 @@ public final class EffectGov implements ClientModInitializer {
     /** ClientLevel.animateTick (ratusan blok acak per tick -> partikel ambient): dilewati sebagian saat tertekan. */
     public static boolean animateSkip() {
         cAnimCalls++;
-        if (!animateThrottle || tier == 0 || !active()) return false;
+        if (!animateThrottle || tier == 0 || !effectsHeavy || !active()) return false;
         boolean skip = tier == 1 ? ((animTick++ & 1) == 1) : ((animTick++ % 3) != 0);
         if (skip) cAnimSkip++;
         return skip;

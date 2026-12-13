@@ -38,7 +38,8 @@ final class VanillaTuner {
             if (tier != lastTier) { lastTier = tier; tierSince = now; }
             if (EffectGov.disableVsync) force("enableVsync", b -> Boolean.FALSE);
             final int t = tier;
-            force("particles", b -> enumAtLeast(b, t >= 2 ? "MINIMAL" : t == 1 ? "DECREASED" : null));
+            final String pn = EffectGov.effectsHeavy ? (t >= 2 ? "MINIMAL" : t == 1 ? "DECREASED" : null) : null; // hanya jika partikel benar-benar berat
+            force("particles", b -> enumAtLeast(b, pn));
             force("cloudStatus", b -> enumAtMost(b, t >= 2 ? "OFF" : t == 1 ? "FAST" : null));
             force("entityShadows", b -> t >= 1 ? Boolean.FALSE : b);
             force("entityDistanceScaling", b -> t >= 2 ? minD(b, 0.5) : t == 1 ? minD(b, 0.75) : b);
@@ -104,6 +105,22 @@ final class VanillaTuner {
         Object after = get(name);
         last.put(name, after == null ? (Object) target : after);
         EffectGov.LOG.info("{}: {} -> {} (dasar {})", name, c, target, b);
+    }
+
+    /** Ringkasan opsi yang dipantau (untuk laporan): nilai sekarang, nilai dasar, atau TIDAK ADA. */
+    static String status() {
+        try {
+            if (mc == null) return "Opsi vanilla: belum siap (belum masuk dunia)";
+            StringBuilder s = new StringBuilder("Opsi vanilla: ");
+            for (String n : new String[]{"renderDistance", "simulationDistance", "particles", "cloudStatus", "entityShadows",
+                    "entityDistanceScaling", "weatherRadius", "enableVsync"}) {
+                Object c = get(n), b = base.get(n);
+                s.append(n).append('=').append(c == null ? "TIDAK ADA" : c);
+                if (b != null && !String.valueOf(b).equals(String.valueOf(c))) s.append(" (dasar ").append(b).append(')');
+                s.append("; ");
+            }
+            return s.toString();
+        } catch (Throwable t) { return "Opsi vanilla: tidak terbaca"; }
     }
 
     /** Pulihkan semua nilai asli (dipanggil saat JVM berhenti). */
