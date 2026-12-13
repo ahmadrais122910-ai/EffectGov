@@ -69,7 +69,7 @@ final class VanillaTuner {
             Object o = opt(name);
             if (o == null) return false;
             for (Method m : o.getClass().getMethods())
-                if (m.getName().equals("set") && m.getParameterCount() == 1) { m.invoke(o, v); return true; }
+                if (m.getName().equals("set") && m.getParameterCount() == 1) { m.invoke(o, v); EffectGov.cOptChange++; return true; }
         } catch (Throwable t) { /* abaikan */ }
         return false;
     }
@@ -95,7 +95,8 @@ final class VanillaTuner {
         if (w == null || !w.equals(cur)) base.put(name, cur);
         int b = (Integer) base.get(name);
         int target;
-        if (tier == 2 && now - tierSince > 10_000_000_000L && now - chg[idx] > 10_000_000_000L && c > min) target = c - 1;
+        long hold = EffectGov.gpuBound ? 5_000_000_000L : 10_000_000_000L; // GPU-bound: jarak render paling ampuh, turun lebih cepat
+        if (tier == 2 && now - tierSince > hold && now - chg[idx] > hold && c > min) target = c - 1;
         else if (tier == 0 && now - tierSince > 30_000_000_000L && now - chg[idx] > 30_000_000_000L && c < b) target = c + 1;
         else { last.put(name, cur); return; }
         chg[idx] = now;
